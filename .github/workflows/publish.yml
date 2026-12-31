@@ -1,0 +1,41 @@
+name: Publish to WordPress.org
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, as in readme.txt
+        required: true
+permissions: {}
+concurrency: publish
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: sudo apt-get update -q && sudo apt-get install -qy subversion rsync unzip
+      - name: Trunk, tag and page pictures
+        env:
+          VERSION: ${{ inputs.version }}
+          SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SLUG=biking-network-gpx-maps USER_NAME=bikingnetwork FROM=https://biking.network/og/apps
+          work=$(mktemp -d); cd "$work"
+          curl -fsSL -o plugin.zip "$FROM/$SLUG.zip"
+          curl -fsSL -o assets.zip "$FROM/$SLUG-assets.zip"
+          unzip -q plugin.zip; unzip -q assets.zip -d pictures
+          version=$(sed -n 's/^Stable tag: *//p' "$SLUG/readme.txt" | tr -d '\r')
+          grep -Eq "Version: *$version\$" "$SLUG/$SLUG.php" || { echo "readme.txt and the plugin header name different versions"; exit 1; }
+          [ "$version" = "$VERSION" ] || { echo "The package is $version, not $VERSION"; exit 1; }
+          svn checkout -q --non-interactive "https://plugins.svn.wordpress.org/$SLUG" svn
+          cd svn
+          rsync -r --delete "../$SLUG/" trunk/
+          rsync -r --delete ../pictures/ assets/
+          svn add -q --force trunk assets
+          svn status | sed -n 's/^! *//p' | while read -r gone; do svn rm -q "$gone@"; done
+          svn propset -q svn:mime-type image/png assets/*.png
+          if ls assets/*.jpg >/dev/null 2>&1; then svn propset -q svn:mime-type image/jpeg assets/*.jpg; fi
+          if [ ! -d "tags/$version" ]; then svn copy -q trunk "tags/$version"; fi
+          svn status
+          if [ -z "$(svn status)" ]; then echo "Nothing to publish"; exit 0; fi
+          printf '%s' "$SVN_PASSWORD" | svn commit --non-interactive --no-auth-cache --username "$USER_NAME" --password-from-stdin -m "Version $version"
